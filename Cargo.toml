@@ -1,0 +1,10 @@
+[package]
+name = "design-lab-iced"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Design-language visualiser in iced: glass, neumorphic, brutalist, macOS, Windows 11 and more"
+publish = false
+
+[dependencies]
+iced = { version = "0.14", features = ["canvas", "tokio"] }
