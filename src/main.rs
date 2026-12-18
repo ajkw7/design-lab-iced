@@ -11,6 +11,7 @@
 //! blur. Neumorphism needs two shadows per surface, which iced does not
 //! offer, so it is drawn as two nested containers.
 
+use iced::{clipboard, Task};
 use iced::widget::{button, canvas, column, container, row, slider, stack, text};
 use iced::{
     border, mouse, time, Background, Border, Color, Element, Fill, Length, Point, Rectangle,
@@ -114,13 +115,35 @@ fn alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
 }
 
-trait IntoAlpha {
-    fn into_alpha(self, a: f32) -> Color;
+fn color_literal(c: Color) -> String {
+    format!("Color::from_rgba({:.3}, {:.3}, {:.3}, {:.2})", c.r, c.g, c.b, c.a)
 }
 
-impl IntoAlpha for Color {
-    fn into_alpha(self, a: f32) -> Color {
-        alpha(self, a)
+fn opt_color_literal(c: Option<Color>) -> String {
+    c.map_or("None".into(), |c| format!("Some({})", color_literal(c)))
+}
+
+impl GlassStyle {
+    /// The style as a Rust struct literal, ready to paste into code.
+    fn to_rust(self) -> String {
+        format!(
+            "GlassStyle {{\n    fill: {},\n    border: {},\n    border_w: {:.1},\n    highlight: {:.2},\n    shadow: {},\n    shadow_blur: {:.1},\n    shadow_x: {:.1},\n    shadow_y: {:.1},\n    radius: {:.1},\n    tint_hue: {:.0},\n    tint_amt: {:.2},\n    emboss: {:.2},\n    scene: {},\n    fg: {},\n    accent: {},\n}}",
+            color_literal(self.fill),
+            color_literal(self.border),
+            self.border_w,
+            self.highlight,
+            color_literal(self.shadow),
+            self.shadow_blur,
+            self.shadow_x,
+            self.shadow_y,
+            self.radius,
+            self.tint_hue,
+            self.tint_amt,
+            self.emboss,
+            opt_color_literal(self.scene),
+            opt_color_literal(self.fg),
+            opt_color_literal(self.accent),
+        )
     }
 }
 
@@ -173,10 +196,12 @@ impl Material {
             Material::Thick => glass(pick(0.58, 0.80), pick(0.22, 0.78), 0.26, 0.38, 22.0, 6.0, 20.0),
             Material::Dark => GlassStyle {
                 fill: alpha(rgb(0x14151a), 0.58),
+                fg: Some(Color::WHITE),
                 ..glass(0.58, 0.16, 0.20, 0.38, 20.0, 6.0, 20.0)
             },
             Material::Light => GlassStyle {
                 fill: alpha(rgb(0xfafafc), 0.72),
+                fg: Some(rgb(0x14151a)),
                 ..glass(0.72, 0.85, 0.30, 0.19, 20.0, 6.0, 20.0)
             },
             Material::Clear => glass(pick(0.04, 0.12), pick(0.30, 0.90), 0.10, 0.10, 8.0, 1.0, 24.0),
@@ -264,7 +289,7 @@ impl Material {
             // macOS window: near-opaque system grey, hairline edge, large soft
             // window shadow, 10px corners.
             Material::MacOs => GlassStyle {
-                fill: pickc(0x28282b, 0xececee).into_alpha(0.94),
+                fill: alpha(pickc(0x28282b, 0xececee), 0.94),
                 border: if dark { alpha(white, 0.14) } else { shade(0.14) },
                 highlight: 0.03,
                 shadow: shade(pick(0.60, 0.32)),
@@ -277,7 +302,7 @@ impl Material {
             // macOS sidebar: the same window but with vibrancy, so the
             // wallpaper shows through (translucent, not blurred, in iced).
             Material::MacSidebar => GlassStyle {
-                fill: pickc(0x1e1e21, 0xe4e4e8).into_alpha(0.62),
+                fill: alpha(pickc(0x1e1e21, 0xe4e4e8), 0.62),
                 border: if dark { alpha(white, 0.10) } else { shade(0.10) },
                 highlight: 0.05,
                 shadow: shade(pick(0.55, 0.28)),
@@ -290,7 +315,7 @@ impl Material {
             // Windows 11 Mica: dark grey surface, hairline edge, 8px corners,
             // teal-blue accent.
             Material::Win11 => GlassStyle {
-                fill: pickc(0x202020, 0xf3f3f3).into_alpha(0.97),
+                fill: alpha(pickc(0x202020, 0xf3f3f3), 0.97),
                 border: if dark { alpha(white, 0.09) } else { shade(0.10) },
                 highlight: 0.02,
                 shadow: shade(pick(0.55, 0.30)),
@@ -302,7 +327,7 @@ impl Material {
             },
             // Windows 11 Acrylic: translucent flyout / menu material.
             Material::Acrylic => GlassStyle {
-                fill: pickc(0x2c2c2c, 0xf3f3f3).into_alpha(0.70),
+                fill: alpha(pickc(0x2c2c2c, 0xf3f3f3), 0.70),
                 border: if dark { alpha(white, 0.12) } else { shade(0.10) },
                 highlight: 0.04,
                 shadow: shade(pick(0.50, 0.26)),
@@ -330,6 +355,14 @@ impl Material {
         }
     }
 }
+
+/// Black or white, whichever reads better on `bg`.
+fn contrast_text(bg: Color) -> Color {
+    let luma = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
+    if luma > 0.6 { rgb(0x111111) } else { Color::WHITE }
+}
+
+const DEFAULT_ACCENT: Color = Color { r: 0.38, g: 0.45, b: 0.98, a: 1.0 };
 
 /// Lighten a colour towards white, keeping its alpha.
 fn brighter(c: Color, amount: f32) -> Color {
@@ -453,6 +486,7 @@ enum Message {
     Backdrop(Backdrop),
     Set(Param, f32),
     Reset,
+    CopyRust,
     Tick(Instant),
 }
 
@@ -464,6 +498,8 @@ struct App {
     backdrop: Backdrop,
     started: Instant,
     now: Instant,
+    /// The last export is on the clipboard and the style has not moved since.
+    copied: bool,
 }
 
 impl App {
@@ -476,6 +512,7 @@ impl App {
             backdrop: Backdrop::Cards,
             started: now,
             now,
+            copied: false,
         }
     }
 
@@ -491,7 +528,11 @@ impl App {
         }
     }
 
-    fn update(&mut self, message: Message) {
+    fn update(&mut self, message: Message) -> Task<Message> {
+        // Any edit makes the copied export stale.
+        if !matches!(message, Message::CopyRust | Message::Tick(_)) {
+            self.copied = false;
+        }
         match message {
             Message::ToggleTheme => {
                 self.dark = !self.dark;
@@ -517,12 +558,26 @@ impl App {
                     Param::TintAmt => c.tint_amt = v,
                 }
             }
+            Message::CopyRust => {
+                self.copied = true;
+                return clipboard::write(self.custom.to_rust());
+            }
             Message::Tick(t) => self.now = t,
         }
+        Task::none()
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        time::every(Duration::from_millis(16)).map(Message::Tick)
+        if self.animated() {
+            time::every(Duration::from_millis(16)).map(Message::Tick)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    /// A solid scene never changes, so it needs no 60 fps redraw clock.
+    fn animated(&self) -> bool {
+        self.backdrop != Backdrop::Solid
     }
 
     /// A button drawn in `st`'s language. `text_color` is the label colour.
@@ -539,15 +594,21 @@ impl App {
             .style(move |_theme, status| {
                 let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
                 let mut fill = tinted_fill(st);
+                let mut label_color = text_color;
                 if primary {
-                    let acc = st.accent.unwrap_or(Color::from_rgb(0.38, 0.45, 0.98));
+                    // The style's own accent, else its ink colour (so brutalist
+                    // is black-on-yellow inverted and terminal is solid green),
+                    // else a generic blue. The label is picked for contrast.
+                    let acc = st.accent.or(st.fg).unwrap_or(DEFAULT_ACCENT);
+                    let acc = if hover { brighter(acc, 0.12) } else { acc };
+                    label_color = contrast_text(acc);
                     fill = alpha(acc, fill.a.max(0.75));
                 } else if hover {
                     fill = brighter(fill, 0.2);
                 }
                 button::Style {
                     background: Some(Background::Color(fill)),
-                    text_color,
+                    text_color: label_color,
                     border: Border {
                         color: st.border,
                         width: st.border_w,
@@ -618,8 +679,10 @@ impl App {
             picker(&MATERIALS[..5]),
             picker(&MATERIALS[5..10]),
             text("Other design languages").size(12).color(alpha(fg, 0.6)),
-            picker(&MATERIALS[10..15]),
-            picker(&MATERIALS[15..]),
+            picker(&MATERIALS[10..14]),
+            picker(&MATERIALS[14..17]),
+            text("Native desktop").size(12).color(alpha(fg, 0.6)),
+            picker(&MATERIALS[17..]),
         ]
         .spacing(8);
 
@@ -702,7 +765,15 @@ impl App {
                 self.control("Emboss", Param::Emboss, 0.0..=1.0, c.emboss, 0.01, fg),
                 self.control("Tint hue", Param::TintHue, 0.0..=359.0, c.tint_hue, 1.0, fg),
                 self.control("Tint amt", Param::TintAmt, 0.0..=1.0, c.tint_amt, 0.01, fg),
-                self.glass_button("Reset to preset", Some(Message::Reset), false),
+                row![
+                    self.glass_button("Reset to preset", Some(Message::Reset), false),
+                    self.glass_button(
+                        if self.copied { "Copied!" } else { "Copy as Rust" },
+                        Some(Message::CopyRust),
+                        self.copied,
+                    ),
+                ]
+                .spacing(10),
             ]
             .spacing(9),
             Material::Thick.style(dark),
@@ -781,6 +852,26 @@ struct Scene {
 const HUES: [f32; 6] = [260.0, 200.0, 160.0, 20.0, 320.0, 40.0];
 const CARD_W: f32 = 220.0;
 const GAP: f32 = 24.0;
+const STRIPE_W: f32 = 56.0;
+
+fn cards_span(t: f32, width: f32) -> (f32, usize, usize) {
+    let pitch = CARD_W + GAP;
+    let period = pitch * HUES.len() as f32;
+    let offset = (t * 60.0).rem_euclid(period);
+    let start = ((offset - CARD_W) / pitch).floor().max(0.0) as usize;
+    let end = ((width + offset) / pitch).ceil().max(0.0) as usize;
+    (offset, start, end)
+}
+
+fn stripes_span(t: f32, width: f32, height: f32) -> (f32, isize, isize) {
+    let slant = height * 0.5;
+    let pitch = STRIPE_W * 2.0;
+    let period = pitch * HUES.len() as f32;
+    let offset = (t * 50.0).rem_euclid(period);
+    let start = ((offset - slant - STRIPE_W) / pitch).floor() as isize;
+    let end = ((width + offset) / pitch).ceil().max(0.0) as isize;
+    (offset, start, end)
+}
 
 fn hsl(h: f32, s: f32, l: f32) -> Color {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
@@ -823,13 +914,11 @@ impl<Message> canvas::Program<Message> for Scene {
         match self.kind {
             Backdrop::Solid => {}
             Backdrop::Cards => {
+                let (offset, start, end) = cards_span(self.t, bounds.width);
                 let pitch = CARD_W + GAP;
-                let period = pitch * HUES.len() as f32;
-                let offset = (self.t * 60.0) % period;
                 let card_h = bounds.height * 0.42;
                 let y = bounds.height * 0.18;
-                let count = (bounds.width / pitch).ceil() as usize + 2;
-                for i in 0..count {
+                for i in start..=end {
                     let x = i as f32 * pitch - offset;
                     let path = canvas::Path::rounded_rectangle(
                         Point::new(x, y),
@@ -849,13 +938,11 @@ impl<Message> canvas::Program<Message> for Scene {
                 }
             }
             Backdrop::Stripes => {
-                let w = 56.0;
+                let w = STRIPE_W;
                 let slant = bounds.height * 0.5;
                 let pitch = w * 2.0;
-                let period = pitch * HUES.len() as f32;
-                let offset = (self.t * 50.0) % period;
-                let count = ((bounds.width + slant) / pitch).ceil() as usize + 2;
-                for i in 0..count {
+                let (offset, start, end) = stripes_span(self.t, bounds.width, bounds.height);
+                for i in start..=end {
                     let x = i as f32 * pitch - offset + slant;
                     let path = canvas::Path::new(|b| {
                         b.move_to(Point::new(x, 0.0));
@@ -864,7 +951,8 @@ impl<Message> canvas::Program<Message> for Scene {
                         b.line_to(Point::new(x - slant, bounds.height));
                         b.close();
                     });
-                    frame.fill(&path, hsl(HUES[i % HUES.len()], sat, light));
+                    let idx = i.rem_euclid(HUES.len() as isize) as usize;
+                    frame.fill(&path, hsl(HUES[idx], sat, light));
                 }
             }
         }
@@ -912,9 +1000,93 @@ mod tests {
     #[test]
     fn selecting_a_non_glass_style_switches_to_solid_and_back() {
         let mut app = App::new();
-        app.update(Message::Select(Material::Brutal));
+        let _ = app.update(Message::Select(Material::Brutal));
         assert_eq!(app.backdrop, Backdrop::Solid);
-        app.update(Message::Select(Material::Thin));
+        let _ = app.update(Message::Select(Material::Thin));
         assert_eq!(app.backdrop, Backdrop::Cards);
+    }
+
+    #[test]
+    fn primary_label_contrasts_with_its_fill() {
+        for dark in [true, false] {
+            for (m, _) in &MATERIALS {
+                let st = m.style(dark);
+                let acc = st.accent.or(st.fg).unwrap_or(DEFAULT_ACCENT);
+                let label = contrast_text(acc);
+                let l = |c: Color| 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+                assert!((l(acc) - l(label)).abs() > 0.3, "{m:?} dark={dark}");
+            }
+        }
+    }
+
+    #[test]
+    fn solid_backdrop_stops_the_animation_clock() {
+        let mut app = App::new();
+        let _ = app.update(Message::Backdrop(Backdrop::Solid));
+        assert!(!app.animated());
+        let _ = app.update(Message::Backdrop(Backdrop::Orbs));
+        assert!(app.animated());
+    }
+
+    #[test]
+    fn export_round_trips_the_edited_values() {
+        let mut app = App::new();
+        let _ = app.update(Message::Select(Material::Brutal));
+        let _ = app.update(Message::Set(Param::Radius, 5.0));
+        let code = app.custom.to_rust();
+        assert!(code.starts_with("GlassStyle {") && code.ends_with('}'));
+        assert!(code.contains("radius: 5.0,"));
+        assert!(code.contains("border_w: 3.0,"));
+        assert!(code.contains("fg: Some(Color::from_rgba(0.067"));
+        assert!(code.contains("accent: None,"));
+    }
+
+    #[test]
+    fn copied_flag_clears_on_edit() {
+        let mut app = App::new();
+        let _ = app.update(Message::CopyRust);
+        assert!(app.copied);
+        let _ = app.update(Message::Tick(Instant::now()));
+        assert!(app.copied);
+        let _ = app.update(Message::Set(Param::Radius, 3.0));
+        assert!(!app.copied);
+    }
+
+    #[test]
+    fn forced_dark_and_light_glass_keep_readable_fg() {
+        let luma = |c: Color| 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+        let dark_in_light = Material::Dark.style(false);
+        assert!(luma(dark_in_light.fg.expect("Dark sets fg")) > 0.7);
+        let light_in_dark = Material::Light.style(true);
+        assert!(luma(light_in_dark.fg.expect("Light sets fg")) < 0.3);
+    }
+
+    #[test]
+    fn cards_span_covers_full_viewport_at_any_phase() {
+        let width = 1180.0;
+        let pitch = CARD_W + GAP;
+        let period = pitch * HUES.len() as f32;
+        for t in [0.0, 10.0, (period - 1.0) / 60.0, period / 60.0 + 5.0] {
+            let (offset, start, end) = cards_span(t, width);
+            let first_left = start as f32 * pitch - offset;
+            let last_right = end as f32 * pitch - offset + CARD_W;
+            assert!(first_left <= 0.0, "t={t}: first_left={first_left}");
+            assert!(last_right >= width, "t={t}: last_right={last_right}");
+        }
+    }
+
+    #[test]
+    fn stripes_span_covers_top_and_bottom_edges_at_any_phase() {
+        let (width, height) = (1180.0, 900.0);
+        let slant = height * 0.5;
+        let pitch = STRIPE_W * 2.0;
+        let period = pitch * HUES.len() as f32;
+        for t in [0.0, 6.0, (period - 1.0) / 50.0, period / 50.0 + 3.0] {
+            let (offset, start, end) = stripes_span(t, width, height);
+            let first_top_right = start as f32 * pitch - offset + slant + STRIPE_W;
+            let last_bottom_left = end as f32 * pitch - offset;
+            assert!(first_top_right <= pitch, "t={t}: first_top_right={first_top_right}");
+            assert!(last_bottom_left >= width, "t={t}: last_bottom_left={last_bottom_left}");
+        }
     }
 }
