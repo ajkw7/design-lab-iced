@@ -1,0 +1,17 @@
+GlassStyle {
+    fill: Color::from_rgba(1.000, 0.839, 0.910, 0.50),
+    border: Color::from_rgba(1.000, 1.000, 1.000, 0.55),
+    border_w: 2.0,
+    highlight: 0.00,
+    shadow: Color::from_rgba(0.690, 0.353, 0.541, 0.45),
+    shadow_blur: 22.0,
+    shadow_x: 6.0,
+    shadow_y: 6.0,
+    radius: 36.0,
+    tint_hue: 0.0,
+    tint_amt: 0.25,
+    emboss: 0.70,
+    scene: Some(Color::from_rgba(0.965, 0.914, 0.949, 1.00)),
+    fg: None,
+    accent: None,
+}
